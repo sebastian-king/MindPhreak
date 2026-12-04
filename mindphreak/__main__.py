@@ -8,7 +8,13 @@ import argparse
 import logging
 import sys
 
-from .drive import DEFAULT_COMMAND_TTL, Watchdog, read_command_file, run
+from .drive import (
+    DEFAULT_COMMAND_TTL,
+    Watchdog,
+    fresh_text,
+    read_command_file,
+    run,
+)
 
 log = logging.getLogger("mindphreak")
 
@@ -28,14 +34,18 @@ def main(argv=None) -> int:
     import serial
 
     with serial.Serial(args.port, args.baud, timeout=1) as port:
+        # Opening the port toggles DTR, which resets the Arduino. The
+        # original waited for its first line before sending anything, and
+        # without that the first commands land in a rebooting sketch.
+        port.readline()
         log.info("connected to %s", args.port)
+
+        def read():
+            text, mtime = read_command_file(args.file)
+            return fresh_text(text, mtime, args.ttl)
+
         try:
-            run(
-                port,
-                lambda: read_command_file(args.file),
-                Watchdog(ttl=args.ttl),
-                interval=args.interval,
-            )
+            run(port, read, Watchdog(ttl=args.ttl), interval=args.interval)
         except KeyboardInterrupt:
             log.info("stopping")
     return 0

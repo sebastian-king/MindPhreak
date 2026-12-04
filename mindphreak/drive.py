@@ -9,12 +9,19 @@ loop sent the last value it read, forever. If the interpreter crashed, the
 headset dropped its Bluetooth link, or the file stopped being updated for
 any other reason, the robot carried on at the last speed with nobody
 steering. A watchdog stops it instead.
+
+Freshness comes from the file's modification time, not from the read
+succeeding. A dead writer leaves the file on disk holding its last command,
+so every read still returns valid text and a watchdog fed on reads alone
+would never fire. webdrive.php writes with file_put_contents, which moves
+mtime on every write, so mtime is the signal that the other end is alive.
 """
 from __future__ import annotations
 
 import logging
+import os
 import time
-from typing import Callable, Optional, Protocol
+from typing import Callable, Optional, Protocol, Tuple
 
 from .commands import STOP, Drive, parse
 
@@ -68,14 +75,35 @@ class Watchdog:
         return self._command or STOP
 
 
-def read_command_file(path: str) -> Optional[str]:
-    """Read the interpreter's file, tolerating it being mid-write."""
+def read_command_file(path: str) -> Tuple[Optional[str], Optional[float]]:
+    """Read the interpreter's file and when it was last written.
+
+    Returns (text, mtime). The mtime is what tells a live writer from a dead
+    one: the contents of a stale file look exactly like a fresh command.
+    """
     try:
+        stat = os.stat(path)
         with open(path, encoding="utf8") as handle:
-            return handle.read()
+            return handle.read(), stat.st_mtime
     except (OSError, UnicodeDecodeError) as exc:
         log.debug("could not read %s: %s", path, exc)
+        return None, None
+
+
+def fresh_text(
+    text: Optional[str],
+    mtime: Optional[float],
+    ttl: float,
+    now: Optional[float] = None,
+) -> Optional[str]:
+    """The text, or None once the file has stopped being written to."""
+    if text is None or mtime is None:
         return None
+    if now is None:
+        now = time.time()
+    if now - mtime > ttl:
+        return None
+    return text
 
 
 def step(port: Port, raw: Optional[str], watchdog: Watchdog) -> Drive:
@@ -93,7 +121,12 @@ def run(
     sleep: Callable[[float], None] = time.sleep,
     stop_when: Optional[Callable[[], bool]] = None,
 ) -> None:
-    """Drive until told to stop, always leaving the motors stopped."""
+    """Drive until told to stop, always leaving the motors stopped.
+
+    read() returns the command text, or None when there is nothing fresh.
+    Deciding what counts as fresh is the caller's job, because only the
+    caller knows where the commands come from.
+    """
     watchdog = watchdog or Watchdog()
     try:
         while True:
@@ -106,5 +139,9 @@ def run(
             step(port, raw, watchdog)
             sleep(interval)
     finally:
-        # Whatever happened, the robot does not keep rolling.
-        port.write(STOP.encode())
+        # Whatever happened, the robot does not keep rolling. A failing
+        # write must not replace the exception that brought us here.
+        try:
+            port.write(STOP.encode())
+        except Exception:
+            log.exception("could not send the final stop")

@@ -1,7 +1,13 @@
 import pytest
 
 from mindphreak.commands import STOP, Drive
-from mindphreak.drive import Watchdog, read_command_file, run, step
+from mindphreak.drive import (
+    Watchdog,
+    fresh_text,
+    read_command_file,
+    run,
+    step,
+)
 
 
 class FakePort:
@@ -121,10 +127,58 @@ class TestRun:
 
 
 class TestReadCommandFile:
-    def test_reads_a_file(self, tmp_path):
+    def test_reads_a_file_and_its_write_time(self, tmp_path):
         path = tmp_path / "filedrive.txt"
         path.write_text("120 120", encoding="utf8")
-        assert read_command_file(str(path)) == "120 120"
+        text, mtime = read_command_file(str(path))
+        assert text == "120 120"
+        assert mtime == pytest.approx(path.stat().st_mtime)
 
     def test_a_missing_file_is_not_fatal(self, tmp_path):
-        assert read_command_file(str(tmp_path / "nope.txt")) is None
+        assert read_command_file(str(tmp_path / "nope.txt")) == (None, None)
+
+
+class TestFreshness:
+    """A stale file reads exactly like a fresh one, so mtime decides.
+
+    This is the bug the watchdog existed for and did not catch: a dead
+    interpreter leaves filedrive.txt on disk holding its last command, so
+    every read succeeded, the watchdog was re-armed each pass, and the
+    robot drove on at the last speed for ever.
+    """
+
+    def test_a_recent_write_is_fresh(self):
+        assert fresh_text("120 120", mtime=1000.0, ttl=1.0, now=1000.5) == "120 120"
+
+    def test_a_stale_file_reads_as_nothing_even_though_it_parses(self):
+        assert fresh_text("120 120", mtime=1000.0, ttl=1.0, now=1005.0) is None
+
+    def test_a_missing_file_is_nothing(self):
+        assert fresh_text(None, None, ttl=1.0, now=1000.0) is None
+
+    def test_a_dead_writer_stops_the_robot(self, tmp_path):
+        # The whole failure, end to end: the file still exists and still
+        # holds a valid command, and nothing is writing it any more.
+        path = tmp_path / "filedrive.txt"
+        path.write_text("255 255", encoding="utf8")
+        written_at = path.stat().st_mtime
+        port = FakePort()
+        clock = FakeClock()
+        watchdog = Watchdog(ttl=1.0, clock=clock)
+        now = {"t": written_at}
+
+        def read():
+            now["t"] += 0.25
+            clock.advance(0.25)
+            text, mtime = read_command_file(str(path))
+            return fresh_text(text, mtime, ttl=1.0, now=now["t"])
+
+        calls = {"n": 0}
+
+        def stop_when():
+            calls["n"] += 1
+            return calls["n"] > 40
+
+        run(port, read, watchdog, sleep=lambda s: None, stop_when=stop_when)
+        assert port.written[-1] == b"0 0"
+        assert watchdog.expiries == 1

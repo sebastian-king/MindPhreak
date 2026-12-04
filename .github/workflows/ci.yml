@@ -5,7 +5,7 @@ on:
   pull_request:
 
 jobs:
-  pytest:
+  unit:
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -18,3 +18,16 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - run: pip install -r requirements-dev.txt
       - run: pytest -q
+
+  serial:
+    # The unit suite writes to a Python object. This opens a real tty
+    # through pyserial, the way the Pi talks to the Arduino, so the bytes
+    # go through the kernel.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install -r requirements-dev.txt
+      - run: pytest -q tests_integration -p no:cacheprovider

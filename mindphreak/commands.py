@@ -17,9 +17,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Optional
 
-# What the motor driver accepts. Anything outside is clamped rather than
-# rejected, because a command that is merely too fast still says which way
-# the wearer wanted to go.
+# What the motor driver accepts. Anything outside it is refused, not
+# clamped. A value past the limit is evidence the frame is corrupt, and
+# clamping turns that evidence into a full-speed command. The watchdog
+# holds the last good command through a dropped frame, so refusing one
+# costs nothing and only a sustained run of corrupt frames stops the chair.
 SPEED_MIN = -255
 SPEED_MAX = 255
 
@@ -44,6 +46,10 @@ STOP = Drive(0, 0)
 
 
 def clamp(speed: int) -> int:
+    """Saturate a speed. Kept for callers that genuinely want saturation.
+
+    parse() does not use it: see the note on SPEED_MIN above.
+    """
     return max(SPEED_MIN, min(SPEED_MAX, speed))
 
 
@@ -64,8 +70,15 @@ def parse(text: Optional[str]) -> Optional[Drive]:
     parts = cleaned.split()
     if len(parts) != 2:
         return None
-    try:
-        left, right = (int(p) for p in parts)
-    except ValueError:
-        return None
-    return Drive(clamp(left), clamp(right))
+    # isdigit() is true for non-ASCII digits, which int() then happily
+    # accepts, so a corrupt frame could decode as a plausible speed.
+    speeds = []
+    for part in parts:
+        body = part[1:] if part[:1] in "+-" else part
+        if not body.isascii() or not body.isdigit():
+            return None
+        value = int(part)
+        if not SPEED_MIN <= value <= SPEED_MAX:
+            return None
+        speeds.append(value)
+    return Drive(*speeds)

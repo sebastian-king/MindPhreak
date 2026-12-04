@@ -31,8 +31,22 @@ class TestClamping:
     def test_values_in_range_are_untouched(self):
         assert parse("200 -200") == Drive(200, -200)
 
-    def test_too_fast_is_brought_back_to_the_limit(self):
-        assert parse("9999 -9999") == Drive(SPEED_MAX, SPEED_MIN)
+    def test_too_fast_is_refused_not_clamped(self):
+        # A speed past the limit means the frame is corrupt. Clamping would
+        # turn that into a full-speed command; the watchdog holds the last
+        # good one instead.
+        assert parse("9999 -9999") is None
+
+    def test_one_speed_out_of_range_refuses_the_whole_frame(self):
+        assert parse("120 9999") is None
+
+    def test_the_limits_themselves_are_accepted(self):
+        assert parse("255 -255") == Drive(SPEED_MAX, SPEED_MIN)
+
+    def test_non_ascii_digits_are_refused(self):
+        # str.isdigit() is true for these and int() accepts them, so a
+        # corrupt frame could decode as a plausible speed.
+        assert parse("١٢٠ 0") is None
 
     def test_clamp_bounds_both_ways(self):
         assert clamp(10 ** 6) == SPEED_MAX

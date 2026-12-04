@@ -41,8 +41,9 @@ pip install -r requirements.txt
 python -m mindphreak --port /dev/ttyUSB0 --file filedrive.txt
 ```
 
-The interpreter writes the current command to a file and this reads it. A
-command is two motor speeds, as the Arduino sketch expects:
+The Windows-side interpreter sends the command over HTTP to
+`webdrive.php` on the Pi, which writes it to a file, and this reads that
+file. A command is two motor speeds, as the Arduino sketch expects:
 
 ```
 120 120     both forward
@@ -61,6 +62,17 @@ pytest
 The command parsing and the watchdog are plain functions, so the suite runs
 with no robot, no headset and no serial port.
 
+There is a second suite that opens a real tty:
+
+```
+pytest tests_integration
+```
+
+It runs the drive loop through pyserial against a kernel pty pair, so the
+bytes go over a real serial port rather than into a Python object, and the
+final stop is checked on the wire. CI runs it on every push. It skips on
+Windows.
+
 ## What changed since the hackathon
 
 The original loop is in `legacy/drive.py`. It was Python 2, so it no longer
@@ -70,15 +82,36 @@ The first is the watchdog. The old loop sent the last command it had read,
 over and over, with no expiry. If the interpreter crashed, or the headset
 dropped its Bluetooth link, or the file simply stopped being written, the
 robot carried on at the last speed with nobody steering it. A command is now
-good for one second, and after that the motors are stopped. The loop also
-stops them on the way out, including when it exits on an error.
+good for one second, and after that the motors stop.
+
+The part worth saying out loud is where that second is measured from. A
+dead writer leaves the file on disk holding its last command, so the read
+keeps succeeding and the text keeps parsing. A watchdog fed on reads alone
+would be re-armed every pass and would never fire, which is exactly what
+the first version of this did. Freshness comes from the file's modification
+time instead, because that is the only thing in the chain that stops moving
+when the other end dies.
+
+The loop also stops the motors on the way out, including when it exits on
+an error, and a failing final write is logged rather than replacing the
+exception that caused it.
 
 The second is checking the command. Whatever was in the file went straight
 to the motor driver, so a half-written line or a stray byte was sent as-is.
-Commands are now parsed, and speeds outside what the driver accepts are
-brought back to the limit rather than passed on.
+Commands are parsed now, and a speed outside what the driver accepts is
+refused rather than clamped. Clamping was the first thing I wrote and it is
+the wrong call here: a value past the limit is evidence the frame is
+corrupt, and clamping turns that evidence into a full-speed command. The
+watchdog already holds the last good command through one dropped frame, so
+refusing costs nothing.
 
 Both matter more here than on a normal robot. This was pitched at driving a
 wheelchair for people with quadriplegia, and a chair that keeps going when
 the link drops is the one failure it cannot have.
 
+## What this does not protect against
+
+The watchdog is cooperative: only the drive loop advances it. A stall
+inside the read, a blocked write, or the process being stopped outright
+leaves the last command on the wire. For anything carrying a person the
+deadman belongs in the Arduino sketch, which is not in this repository.
